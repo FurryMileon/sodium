@@ -16,6 +16,7 @@ import net.caffeinemc.mods.sodium.client.render.chunk.translucent_sorting.Transl
 import net.caffeinemc.mods.sodium.client.render.chunk.translucent_sorting.bsp_tree.UpdatedQuadsList;
 import net.caffeinemc.mods.sodium.client.render.chunk.translucent_sorting.data.TranslucentData;
 import net.caffeinemc.mods.sodium.client.render.chunk.vertex.builder.ChunkMeshBufferBuilder;
+import net.caffeinemc.mods.sodium.client.render.chunk.vertex.builder.CornerPalette;
 import net.caffeinemc.mods.sodium.client.render.chunk.vertex.format.ChunkVertexType;
 import net.caffeinemc.mods.sodium.client.render.chunk.ModelTable;
 import net.caffeinemc.mods.sodium.client.render.chunk.vertex.builder.ModelStream;
@@ -40,6 +41,7 @@ public class ChunkBuildBuffers {
     private final ModelTable table;
     public final ModelTable.Lookup models;
     private final ModelStream.Tails tails = new ModelStream.Tails();
+    private final CornerPalette[] palettes = new CornerPalette[DefaultTerrainRenderPasses.ALL.length];
 
     public ChunkBuildBuffers(ChunkVertexType vertexType) {
         this(vertexType, null);
@@ -51,9 +53,11 @@ public class ChunkBuildBuffers {
         this.models = table == null ? null : new ModelTable.Lookup(table);
         for (TerrainRenderPass pass : DefaultTerrainRenderPasses.ALL) {
             var vertexBuffers = new ChunkMeshBufferBuilder[ModelQuadFacing.COUNT];
+            var palette = Face40.use(pass, vertexType) ? new CornerPalette() : null;
+            this.palettes[DefaultTerrainRenderPasses.getPassIndex(pass)] = palette;
 
             for (int facing = 0; facing < ModelQuadFacing.COUNT; facing++) {
-                vertexBuffers[facing] = new ChunkMeshBufferBuilder(this.vertexType, 128 * 1024, Face40.use(pass, vertexType));
+                vertexBuffers[facing] = new ChunkMeshBufferBuilder(this.vertexType, 128 * 1024, palette);
             }
 
             this.builders.put(pass, new BakedChunkModelBuilder(vertexBuffers));
@@ -61,6 +65,9 @@ public class ChunkBuildBuffers {
     }
 
     public void init(BuiltSectionInfo.Builder renderData, int sectionIndex) {
+        for (var palette : this.palettes) {
+            if (palette != null) palette.clear();
+        }
         for (var builder : this.builders.values()) {
             builder.begin(renderData, sectionIndex);
         }
@@ -117,7 +124,8 @@ public class ChunkBuildBuffers {
         var builder = this.builders.get(pass);
         int[] vertexSegments = makeVertexSegments();
         int vertexTotal = 0;
-        boolean face40 = Face40.use(pass, this.vertexType);
+        var palette = this.palettes[DefaultTerrainRenderPasses.getPassIndex(pass)];
+        boolean face40 = palette != null;
         int models = 0, cubes = 0, shifted = 0, raw = 0, fallbackCubes = 0;
         for (ModelQuadFacing facing : ModelQuadFacing.VALUES) {
             var source = builder.getVertexBuffer(facing);
@@ -133,12 +141,7 @@ public class ChunkBuildBuffers {
         }
         if (vertexTotal == 0) return null;
 
-        // Logical vertex counts stay unchanged. Each 32-byte record is followed,
-        // after the full table, by any required raw positions or inline UV bounds.
-        tails.raw = vertexTotal * 8;
-        tails.cube = tails.raw + raw * 48;
-        int endRaw = tails.cube;
-        int bytes = face40 ? tails.cube + fallbackCubes * 8
+        int bytes = face40 ? this.tails.layout(vertexTotal / 4, palette.size(), raw, fallbackCubes)
                 : vertexTotal * this.vertexType.getVertexFormat().getVertexSize();
         var mergedBuffer = new NativeBuffer(Face40.align(bytes));
         var mergedBufferBuilder = mergedBuffer.getDirectBuffer().order(ByteOrder.nativeOrder());
@@ -197,9 +200,7 @@ public class ChunkBuildBuffers {
             }
         }
 
-        if (face40 && (tails.raw != endRaw || tails.cube != bytes || mergedBufferBuilder.position() != vertexTotal * 8)) {
-            throw new IllegalStateException("Mismatched model stream size");
-        }
+        if (face40) this.tails.finish(mergedBufferBuilder, vertexTotal / 4, palette, bytes);
         // Do not upload uninitialized native padding.
         mergedBufferBuilder.position(bytes);
         while (mergedBufferBuilder.hasRemaining()) mergedBufferBuilder.putLong(0L);

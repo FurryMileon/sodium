@@ -218,14 +218,14 @@ public final class ModelTable {
     }
 
     private void log() {
-        Face40.LOG.info("Model32 modelRefs={} cubeRefs={} shiftedRefs={} fallbackCubes={} raw={} bypass={} bytes={}",
+        Face40.LOG.info("Model16 modelRefs={} cubeRefs={} shiftedRefs={} fallbackCubes={} raw={} bypass={} bytes={}",
                 counts[0].sum(), counts[1].sum(), counts[2].sum(), counts[3].sum(), counts[4].sum(),
                 counts[5].sum(), counts[6].sum());
     }
 
     public void close() {
         log();
-        Face40.LOG.info("Model32 parts={} templates={} offsets={} atlasUsed={} atlasCapacity={}",
+        Face40.LOG.info("Model16 parts={} templates={} offsets={} atlasUsed={} atlasCapacity={}",
                 parts.size(), faces.size(), shifts.size(), uploaded * TEXEL, gpu == null ? 0 : gpu.size());
         if (gpu != null) gpu.close();
     }

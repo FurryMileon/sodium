@@ -308,11 +308,11 @@ public class DefaultChunkRenderer extends ShaderChunkRenderer {
         long baseVertex = SectionRenderDataUnsafe.getBaseVertex(pMeshData);
         if (face40) {
             // Storage offsets count physical 20-byte units even after defrag. The
-            // index buffer addresses four logical vertices per 32-byte record.
+            // index buffer addresses four logical vertices per 16-byte record.
             if ((baseVertex & 7) != 0) {
                 throw new IllegalStateException("Unaligned Face40 allocation");
             }
-            baseVertex = baseVertex / 8 * 20;
+            baseVertex *= 5;
         }
         int lastMaskBit = 0;
 

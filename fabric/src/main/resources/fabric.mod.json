@@ -1,9 +1,9 @@
 {
   "schemaVersion" : 1,
   "id" : "sodium",
-  "version" : "${version}.model32.3",
-  "name" : "Sodium (Model32 experiment)",
-  "description" : "Unofficial AI-assisted Model32 rendering experiment. For private testing only. Please do not report issues with this build to Sodium.",
+  "version" : "${version}.model16.3",
+  "name" : "Sodium (Model16 experiment)",
+  "description" : "Unofficial AI-assisted Model16 rendering experiment. For private testing only. Please do not report issues with this build to Sodium.",
   "authors" : [
     {
       "name" : "JellySquid (jellysquid3)",
