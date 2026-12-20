@@ -3,18 +3,16 @@ package net.caffeinemc.mods.sodium.client.render.chunk.vertex.format.impl;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
-/** Packs fallback compact chunk quads into a 32-byte record and a geometry tail. */
+/** Packs fallback compact chunk quad geometry into a face header and a geometry tail. */
 public final class Face40Codec {
     private static final int VERTEX_BYTES = 20;
     private static final int QUAD_BYTES = 4 * VERTEX_BYTES;
-    public static final int FACE_BYTES = 32;
+    public static final int FACE_BYTES = 16;
     public static final int ESCAPE = Integer.MIN_VALUE;
 
     private static final int POSITION_LO = 4;
-    private static final int COLOR = 8;
     private static final int UV = 12;
     private static final int LIGHT_AND_DATA = 16;
-    private static final int LIGHT_MASK = 0xFFFF;
     private static final int DATA_MASK = 0xFFFF0000;
 
     private static final int X_STEP = 32;
@@ -36,7 +34,10 @@ public final class Face40Codec {
     private Face40Codec() {
     }
 
-    /** Writes the face and its tail at absolute byte offsets using a header from {@link #getHeader}. */
+    /**
+     * Writes the first two words of the face and its geometry tail at absolute byte offsets,
+     * using a header from {@link #getHeader}. The face's two palette reference words are left intact.
+     */
     public static void writeFallback(ByteBuffer src, int quad, int header, ByteBuffer dst, int face, int tail) {
         checkSource(src, quad);
 
@@ -67,11 +68,6 @@ public final class Face40Codec {
 
         dst.putInt(face, header);
         dst.putInt(face + 4, data);
-        dst.putInt(face + 8, packLights(src, quad));
-        dst.putInt(face + 12, packLights(src, quad + 2 * VERTEX_BYTES));
-        for (int corner = 0; corner < 4; corner++) {
-            dst.putInt(face + 16 + corner * 4, src.getInt(quad + corner * VERTEX_BYTES + COLOR));
-        }
     }
 
     private static void checkSource(ByteBuffer src, int quad) {
@@ -173,11 +169,5 @@ public final class Face40Codec {
             dst.putInt(tail + corner * 8 + 4, src.getInt(vertex + POSITION_LO));
             dst.putInt(tail + 32 + corner * 4, src.getInt(vertex + UV));
         }
-    }
-
-    private static int packLights(ByteBuffer src, int vertex) {
-        int even = src.getInt(vertex + LIGHT_AND_DATA) & LIGHT_MASK;
-        int odd = src.getInt(vertex + VERTEX_BYTES + LIGHT_AND_DATA) & LIGHT_MASK;
-        return even | (odd << 16);
     }
 }

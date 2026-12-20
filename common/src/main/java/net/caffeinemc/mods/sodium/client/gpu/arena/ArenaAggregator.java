@@ -377,11 +377,11 @@ public class ArenaAggregator {
 
     GpuBuffer getBufferOfSizeAtLeast(long bytes) {
         // Arenas allocate from the end. Align even recycled index buffers to both
-        // the 32-byte record size and the 16-byte RGBA32UI texel size.
+        // the mixed arena granularity and the 16-byte RGBA32UI texel size.
         if (Face40.ENABLED) {
             bytes = (bytes + 159) / 160 * 160;
             if (bytes > Face40.MAX_VIEW_BYTES) {
-                throw new IllegalStateException("Model32 arena exceeds hardware texel buffer limit");
+                throw new IllegalStateException("Model16 arena exceeds hardware texel buffer limit");
             }
         }
         GpuBuffer buffer = null;

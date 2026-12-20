@@ -22,11 +22,11 @@ public class ChunkMeshBufferBuilder {
     private int sectionIndex;
 
     public ChunkMeshBufferBuilder(ChunkVertexType vertexType, int initialCapacity) {
-        this(vertexType, initialCapacity, false);
+        this(vertexType, initialCapacity, null);
     }
 
-    public ChunkMeshBufferBuilder(ChunkVertexType vertexType, int initialCapacity, boolean packed) {
-        this.records = packed ? new ModelStream() : null;
+    public ChunkMeshBufferBuilder(ChunkVertexType vertexType, int initialCapacity, CornerPalette palette) {
+        this.records = palette == null ? null : new ModelStream(palette);
         this.encoder = vertexType.getEncoder();
         this.stride = vertexType.getVertexFormat().getVertexSize();
 

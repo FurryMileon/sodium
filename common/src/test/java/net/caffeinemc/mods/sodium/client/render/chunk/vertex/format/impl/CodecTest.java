@@ -10,8 +10,12 @@ public final class CodecTest {
     private static final ByteOrder NATIVE = ByteOrder.nativeOrder();
     private static final int ESCAPE = Integer.MIN_VALUE;
     private static final int VERTEX_BYTES = 20;
-    private static final int QUAD_BYTES = 80;
-    private static final int RECORD_BYTES = 32;
+    private static final int QUAD_BYTES = 4 * VERTEX_BYTES;
+    private static final int RECORD_BYTES = 16;
+    private static final int PALETTE_ENTRY_BYTES = 8;
+    private static final int PALETTE_QUAD_BYTES = 4 * PALETTE_ENTRY_BYTES;
+    private static final int MAX_NARROW_INDEX = 0xFFFF;
+    private static final int WIDE_INDEX_MARKER = -1;
     private static final int ARBITRARY_BYTES = 48;
     private static final int CUBE_UV_BYTES = 8;
     private static final int SECTION_ALIGNMENT = 160;
@@ -30,16 +34,18 @@ public final class CodecTest {
         if ((gpuPacked.getInt(0) & 0x3FC00000) == 0) {
             throw new AssertionError("GPU fixture does not exercise the upper cube UV offset");
         }
+        verify(makeFixture(100_000, 0x42B1A57L, true, 23));
+        verify(makeFixture(0, 0, false, 23));
+        verify(makeFixture(1, 0, false, 23));
+        checkPaletteIndexBoundary();
+        checkIndividualEscapes();
+        checkInvalidInput();
+        checkCubeOffsetLimit();
+
         if (args.length == 1) {
             Files.write(Path.of(args[0] + ".original"), bytes(gpuFixture.original()));
             Files.write(Path.of(args[0] + ".packed"), bytes(gpuPacked));
         }
-
-        verify(makeFixture(100_000, 0x42B1A57L, true, 23));
-        verify(makeFixture(0, 0, false, 23));
-        verify(makeFixture(1, 0, false, 23));
-        checkIndividualEscapes();
-        checkInvalidInput();
 
         System.out.println("Face40 codec round trips passed (108,192 mixed quads plus edge cases)");
     }
@@ -184,15 +190,54 @@ public final class CodecTest {
         }
     }
 
+    private static int wideQuadCount(int count) {
+        // In reverse palette order, the last index drops by six for each successive face.
+        // A wide texel adds two back, so each wide face reduces the largest remaining narrow index by four.
+        int farthest = count * (RECORD_BYTES + PALETTE_QUAD_BYTES) / PALETTE_ENTRY_BYTES - 1;
+        return Math.clamp((farthest - MAX_NARROW_INDEX + 3) / 4, 0, count);
+    }
+
+    private static int paletteQuadOffset(int paletteStart, int count, int quad) {
+        return paletteStart + (count - 1 - quad) * PALETTE_QUAD_BYTES;
+    }
+
+    private static void writeAttributes(ByteBuffer source, ByteBuffer packed, int count, int wideCount,
+                                        int paletteStart) {
+        int wideStart = count * RECORD_BYTES;
+        for (int quad = 0; quad < count; quad++) {
+            int record = quad * RECORD_BYTES;
+            int entry = paletteQuadOffset(paletteStart, count, quad);
+            int relative = (entry - record) / PALETTE_ENTRY_BYTES;
+            if (quad < wideCount) {
+                int indices = wideStart + (wideCount - 1 - quad) * RECORD_BYTES;
+                packed.putInt(record + 8, WIDE_INDEX_MARKER);
+                packed.putInt(record + 12, (indices - record) / RECORD_BYTES);
+                for (int corner = 0; corner < 4; corner++) {
+                    packed.putInt(indices + corner * 4, relative + corner);
+                }
+            } else {
+                packed.putInt(record + 8, relative | ((relative + 1) << 16));
+                packed.putInt(record + 12, (relative + 2) | ((relative + 3) << 16));
+            }
+
+            for (int corner = 0; corner < 4; corner++) {
+                int vertex = quad * QUAD_BYTES + corner * VERTEX_BYTES;
+                packed.putInt(entry, source.getInt(vertex + 8));
+                packed.putInt(entry + 4, source.getInt(vertex + 16) & 0xFFFF);
+                entry += PALETTE_ENTRY_BYTES;
+            }
+        }
+    }
+
     private static ByteBuffer pack(Fixture fixture, int sliceCount) {
         ByteBuffer source = fixture.original();
         int count = fixture.expectedHeaders().length;
 
-        // Classify in reverse order, then write the slices with a shared pair of tails.
         ByteBuffer[] slices = new ByteBuffer[sliceCount];
         int[] headers = new int[count];
+        int[] arbitraryBefore = new int[sliceCount + 1];
         int arbitraryCount = 0;
-        for (int slice = sliceCount - 1; slice >= 0; slice--) {
+        for (int slice = 0; slice < sliceCount; slice++) {
             int begin = slice * count / sliceCount;
             int end = (slice + 1) * count / sliceCount;
             ByteBuffer sliceSource = source.slice(begin * QUAD_BYTES, (end - begin) * QUAD_BYTES).order(NATIVE);
@@ -205,12 +250,14 @@ public final class CodecTest {
                     arbitraryCount++;
                 }
             }
+            arbitraryBefore[slice + 1] = arbitraryCount;
         }
 
-        int arbitraryTail = count * RECORD_BYTES;
-        int cubeTail = arbitraryTail + arbitraryCount * ARBITRARY_BYTES;
-        int endOfArbitrary = cubeTail;
-        int payloadBytes = cubeTail + (count - arbitraryCount) * CUBE_UV_BYTES;
+        int wideCount = wideQuadCount(count);
+        int paletteStart = (count + wideCount) * RECORD_BYTES;
+        int arbitraryStart = paletteStart + count * PALETTE_QUAD_BYTES;
+        int cubeStart = arbitraryStart + arbitraryCount * ARBITRARY_BYTES;
+        int payloadBytes = cubeStart + (count - arbitraryCount) * CUBE_UV_BYTES;
         int packedBytes = (payloadBytes + SECTION_ALIGNMENT - 1) / SECTION_ALIGNMENT * SECTION_ALIGNMENT;
 
         ByteBuffer packed = source.isDirect()
@@ -220,9 +267,14 @@ public final class CodecTest {
         packed.limit(packedBytes);
         packed.position(Math.min(11, packedBytes));
         int packedPosition = packed.position();
-        for (int slice = 0; slice < sliceCount; slice++) {
+        writeAttributes(source, packed, count, wideCount, paletteStart);
+
+        // Give each slice its final offsets, then write in reverse order without moving any faces.
+        for (int slice = sliceCount - 1; slice >= 0; slice--) {
             int begin = slice * count / sliceCount;
             int end = (slice + 1) * count / sliceCount;
+            int arbitraryTail = arbitraryStart + arbitraryBefore[slice] * ARBITRARY_BYTES;
+            int cubeTail = cubeStart + (begin - arbitraryBefore[slice]) * CUBE_UV_BYTES;
             ByteBuffer sliceSource = slices[slice];
             sliceSource.position(Math.min(7, sliceSource.limit()));
             int slicePosition = sliceSource.position();
@@ -239,10 +291,12 @@ public final class CodecTest {
             }
             equal(slicePosition, sliceSource.position(), "source slice position", slice);
             equal((end - begin) * QUAD_BYTES, sliceSource.limit(), "source slice limit", slice);
+            equal(arbitraryStart + arbitraryBefore[slice + 1] * ARBITRARY_BYTES,
+                    arbitraryTail, "end of slice's arbitrary tails", slice);
+            equal(cubeStart + (end - arbitraryBefore[slice + 1]) * CUBE_UV_BYTES,
+                    cubeTail, "end of slice's cube tails", slice);
         }
 
-        equal(endOfArbitrary, arbitraryTail, "end of arbitrary tail", 0);
-        equal(payloadBytes, cubeTail, "end of cube tails", 0);
         equal(packedPosition, packed.position(), "destination position after encoding", 0);
         equal(packedBytes, packed.limit(), "destination limit", 0);
         ByteBuffer full = packed.duplicate().order(NATIVE).clear();
@@ -266,7 +320,8 @@ public final class CodecTest {
         equal(sourcePosition, source.position(), "source position after encoding", 0);
         equal(count * QUAD_BYTES, source.limit(), "source limit", 0);
 
-        int nextArbitrary = count * RECORD_BYTES;
+        int paletteStart = (count + wideQuadCount(count)) * RECORD_BYTES;
+        int nextArbitrary = paletteStart + count * PALETTE_QUAD_BYTES;
         int nextCube = nextArbitrary;
         for (int header : fixture.expectedHeaders()) {
             if (header == ESCAPE) {
@@ -276,28 +331,36 @@ public final class CodecTest {
 
         for (int quad = 0; quad < count; quad++) {
             int record = quad * RECORD_BYTES;
+            int original = quad * QUAD_BYTES;
             int header = packed.getInt(record);
             int data = packed.getInt(record + 4);
+            equal(source.getInt(original + 16) & 0xFFFF0000, data & 0xFFFF0000, "material and section", quad);
             int expectedHeader = fixture.expectedHeaders()[quad];
             boolean arbitrary = expectedHeader == ESCAPE;
             int tail;
             if (arbitrary) {
                 equal(2, header >>> 30, "arbitrary tag", quad);
                 equal(0, data & 0xFFFF, "reserved material bits", quad);
-                tail = record + (header & 0x3FFFFFFF) * 16;
+                tail = record + (header & 0x3FFFFFFF) * RECORD_BYTES;
                 equal(nextArbitrary, tail, "arbitrary tail offset", quad);
                 nextArbitrary += ARBITRARY_BYTES;
             } else {
                 equal(3, header >>> 30, "cube tag", quad);
                 equal(expectedHeader, header & 0x3FFFFF, "cube geometry bits", quad);
-                int relativePair = ((header & 0x3FC00000) >>> 6) | (data & 0xFFFF);
-                tail = record + relativePair * 8;
+                tail = record + decodeCubeOffset(header, data) * CUBE_UV_BYTES;
                 equal(nextCube, tail, "cube UV tail offset", quad);
                 nextCube += CUBE_UV_BYTES;
             }
 
+            int metaZ = packed.getInt(record + 8);
+            int metaW = packed.getInt(record + 12);
+            int wideTexel = metaZ == WIDE_INDEX_MARKER ? Math.toIntExact(quad + Integer.toUnsignedLong(metaW)) : -1;
+            if (wideTexel != -1 && (wideTexel < count || wideTexel >= paletteStart / RECORD_BYTES)) {
+                throw new AssertionError("Wide references outside the index region in quad " + quad);
+            }
+            int expectedEntry = paletteQuadOffset(paletteStart, count, quad);
             for (int corner = 0; corner < 4; corner++) {
-                int vertex = quad * QUAD_BYTES + corner * VERTEX_BYTES;
+                int vertex = original + corner * VERTEX_BYTES;
                 int posHi;
                 int posLo;
                 int uv;
@@ -311,19 +374,26 @@ public final class CodecTest {
                     uv = decodeUv(header, packed.getInt(tail), packed.getInt(tail + 4), corner);
                 }
 
-                int color = packed.getInt(record + 16 + corner * 4);
-                int lights = packed.getInt(record + 8 + (corner / 2) * 4);
-                int lightAndData = (data & 0xFFFF0000) | ((lights >>> ((corner % 2) * 16)) & 0xFFFF);
+                // The shader fetches a texel and selects its low or high 8-byte palette pair.
+                int relative = wideTexel >= 0 ? packed.getInt(wideTexel * RECORD_BYTES + corner * 4)
+                        : ((corner < 2 ? metaZ : metaW) >>> ((corner & 1) * 16)) & MAX_NARROW_INDEX;
+                int entry = Math.toIntExact(((long) quad + (relative >>> 1)) * RECORD_BYTES
+                        + (relative & 1) * PALETTE_ENTRY_BYTES);
+                equal(expectedEntry + corner * PALETTE_ENTRY_BYTES, entry, "palette offset", quad);
 
                 equal(source.getInt(vertex), posHi, "position high", quad);
                 equal(source.getInt(vertex + 4), posLo, "position low", quad);
-                equal(source.getInt(vertex + 8), color, "color", quad);
+                equal(source.getInt(vertex + 8), packed.getInt(entry), "color", quad);
                 equal(source.getInt(vertex + 12), uv, "UV", quad);
-                equal(source.getInt(vertex + 16), lightAndData, "light and data", quad);
+                equal(source.getInt(vertex + 16) & 0xFFFF, packed.getInt(entry + 4), "palette light word", quad);
             }
         }
 
         return packed;
+    }
+
+    private static int decodeCubeOffset(int header, int data) {
+        return (((header >>> 22) & 0xFF) << 16) | (data & 0xFFFF);
     }
 
     private static int decodePositionHi(int header, int corner) {
@@ -344,6 +414,12 @@ public final class CodecTest {
         boolean useU2 = corner == 2 || (swap ? corner == 3 : corner == 1);
         boolean useV2 = corner == 2 || (swap ? corner == 1 : corner == 3);
         return ((useU2 ? uv2 : uv0) & 0xFFFF) | ((useV2 ? uv2 : uv0) & 0xFFFF0000);
+    }
+
+    private static void checkPaletteIndexBoundary() {
+        ByteBuffer packed = verify(makeFixture(10_924, 41, false, 5));
+        equal(WIDE_INDEX_MARKER, packed.getInt(RECORD_BYTES + 8), "wide palette marker", 1);
+        equal(MAX_NARROW_INDEX, packed.getInt(2 * RECORD_BYTES + 12) >>> 16, "largest narrow index", 2);
     }
 
     private static void checkIndividualEscapes() {
@@ -370,9 +446,9 @@ public final class CodecTest {
 
     private static void checkInvalidInput() {
         ByteBuffer truncated = allocate(QUAD_BYTES - 1);
-        ByteBuffer destination = allocate(160);
+        ByteBuffer destination = allocate(SECTION_ALIGNMENT);
         expectInvalid(() -> Face40Codec.getHeader(truncated, 0));
-        expectInvalid(() -> Face40Codec.writeFallback(truncated, 0, ESCAPE, destination, 0, 32));
+        expectInvalid(() -> Face40Codec.writeFallback(truncated, 0, ESCAPE, destination, 0, RECORD_BYTES));
 
         ByteOrder opposite = NATIVE == ByteOrder.LITTLE_ENDIAN ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN;
         ByteBuffer source = allocate(QUAD_BYTES);
@@ -383,24 +459,28 @@ public final class CodecTest {
         expectInvalid(() -> Face40Codec.getHeader(source, -QUAD_BYTES));
         expectInvalid(() -> Face40Codec.getHeader(source, QUAD_BYTES));
         expectInvalid(() -> Face40Codec.getHeader(source, VERTEX_BYTES));
-        expectInvalid(() -> Face40Codec.writeFallback(wrongOrder, 0, header, destination, 0, 32));
-        expectInvalid(() -> Face40Codec.writeFallback(source, 0, header, wrongDestinationOrder, 0, 32));
-        expectInvalid(() -> Face40Codec.writeFallback(source, 0, header, destination, -32, 32));
-        expectInvalid(() -> Face40Codec.writeFallback(source, 0, header, destination, 16, 48));
-        expectInvalid(() -> Face40Codec.writeFallback(source, 0, header, destination, 0, 24));
-        expectInvalid(() -> Face40Codec.writeFallback(source, 0, header, destination, 0, 36));
-        expectInvalid(() -> Face40Codec.writeFallback(source, 0, ESCAPE, destination, 0, 40));
-        expectInvalid(() -> Face40Codec.writeFallback(source, 0, header | (1 << 22), destination, 0, 32));
-        expectInvalid(() -> Face40Codec.writeFallback(source, 0, header, allocate(39), 0, 32));
-        expectInvalid(() -> Face40Codec.writeFallback(source, 0, ESCAPE, allocate(79), 0, 32));
+        expectInvalid(() -> Face40Codec.writeFallback(wrongOrder, 0, header, destination, 0, RECORD_BYTES));
+        expectInvalid(() -> Face40Codec.writeFallback(source, 0, header, wrongDestinationOrder, 0, RECORD_BYTES));
+        expectInvalid(() -> Face40Codec.writeFallback(source, 0, header, destination, -RECORD_BYTES, RECORD_BYTES));
+        expectInvalid(() -> Face40Codec.writeFallback(source, 0, header, destination, 8, 32));
+        expectInvalid(() -> Face40Codec.writeFallback(source, 0, header, destination, 0, 8));
+        expectInvalid(() -> Face40Codec.writeFallback(source, 0, header, destination, 0, 20));
+        expectInvalid(() -> Face40Codec.writeFallback(source, 0, ESCAPE, destination, 0, 24));
+        for (int bits : new int[]{1 << 22, 1 << 30, 1 << 31, 3 << 30}) {
+            expectInvalid(() -> Face40Codec.writeFallback(source, 0, header | bits, destination, 0, RECORD_BYTES));
+        }
+        ByteBuffer truncatedUv = allocate(RECORD_BYTES + CUBE_UV_BYTES - 1);
+        ByteBuffer truncatedRaw = allocate(RECORD_BYTES + ARBITRARY_BYTES - 1);
+        expectInvalid(() -> Face40Codec.writeFallback(source, 0, header, truncatedUv, 0, RECORD_BYTES));
+        expectInvalid(() -> Face40Codec.writeFallback(source, 0, ESCAPE, truncatedRaw, 0, RECORD_BYTES));
 
         for (int corner = 1; corner < 4; corner++) {
             int field = corner * VERTEX_BYTES + 16;
             int data = source.getInt(field);
             for (int bit : new int[]{1 << 16, 1 << 24}) {
                 source.putInt(field, data ^ bit);
-                expectInvalid(() -> Face40Codec.writeFallback(source, 0, header, destination, 0, 32));
-                expectInvalid(() -> Face40Codec.writeFallback(source, 0, ESCAPE, destination, 0, 32));
+                expectInvalid(() -> Face40Codec.writeFallback(source, 0, header, destination, 0, RECORD_BYTES));
+                expectInvalid(() -> Face40Codec.writeFallback(source, 0, ESCAPE, destination, 0, RECORD_BYTES));
             }
             source.putInt(field, data);
         }
@@ -408,6 +488,26 @@ public final class CodecTest {
         for (int offset = 0; offset < destination.limit(); offset += 4) {
             equal(0, destination.getInt(offset), "destination following a rejected write", 0);
         }
+    }
+
+    private static void checkCubeOffsetLimit() {
+        ByteBuffer source = allocate(QUAD_BYTES);
+        int header = putRegularQuad(source, 0, new Random(25), 25);
+        int face = RECORD_BYTES;
+        int largestOffset = 0xFFFFFF;
+        int tail = face + largestOffset * CUBE_UV_BYTES;
+        int overflowTail = tail + CUBE_UV_BYTES;
+        ByteBuffer destination = ByteBuffer.allocateDirect(overflowTail + CUBE_UV_BYTES).order(NATIVE);
+        Face40Codec.writeFallback(source, 0, header, destination, face, tail);
+        equal(3, destination.getInt(face) >>> 30, "cube tag at largest UV offset", 0);
+        equal(largestOffset, decodeCubeOffset(destination.getInt(face), destination.getInt(face + 4)),
+                "largest cube UV offset", 0);
+        equal(source.getInt(12), destination.getInt(tail), "UV0 at largest offset", 0);
+        equal(source.getInt(2 * VERTEX_BYTES + 12), destination.getInt(tail + 4), "UV2 at largest offset", 0);
+
+        expectInvalid(() -> Face40Codec.writeFallback(source, 0, header, destination, face, overflowTail));
+        equal(0, destination.getInt(overflowTail), "overflow UV0 remains unwritten", 0);
+        equal(0, destination.getInt(overflowTail + 4), "overflow UV2 remains unwritten", 0);
     }
 
     private static void expectInvalid(Runnable operation) {

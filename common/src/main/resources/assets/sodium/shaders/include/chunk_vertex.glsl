@@ -1,3 +1,7 @@
+#if defined(VULKAN) && defined(SODIUM_FACE40) && __VERSION__ < 400
+#extension GL_ARB_gpu_shader5 : require
+#endif
+
 // The position of the vertex around the model origin
 vec3 _vert_position;
 
@@ -44,7 +48,7 @@ uvec3 _deinterleave_u20x3(uvec2 data) {
 }
 
 #ifdef SODIUM_FACE40
-// One two-texel record per visible face. Templates contain only geometry and UV.
+// One texel per face. The section stores exact post-AO color/light pairs separately.
 // Locations are relative to the record, so arena moves require no pointer fixups.
 uniform usamplerBuffer u_Face40;
 uniform usamplerBuffer u_Models;
@@ -70,9 +74,16 @@ void _vert_init() {
     int id = gl_VertexID;
 #endif
     int corner = id & 3;
-    int first = (id >> 2) * 2;
+    int first = id >> 2;
     uvec4 meta = texelFetch(u_Face40, first);
-    uvec4 colors = texelFetch(u_Face40, first + 1);
+    uint ref;
+    if (meta.z == 0xffffffffu) {
+        ref = texelFetch(u_Face40, first + int(meta.w))[corner];
+    } else {
+        ref = (meta[2 + (corner >> 1)] >> ((corner & 1) * 16)) & 65535u;
+    }
+    uvec4 shades = texelFetch(u_Face40, first + int(ref >> 1u));
+    uvec2 shade = (ref & 1u) == 0u ? shades.xy : shades.zw;
     uint header = meta.x;
     uint tag = header >> 30u;
     int aux = int(meta.y & 65535u);
@@ -106,8 +117,16 @@ void _vert_init() {
     uvec2 tex = uvec2(uv, uv >> 16u) & 65535u;
     _vert_tex_diffuse_coord = vec2(tex & TEXTURE_MAX_VALUE) / float(TEXTURE_MAX_COORD);
     _vert_tex_diffuse_coord_bias = mix(vec2(-1.0), vec2(1.0), bvec2(tex >> TEXTURE_BITS));
-    _vert_color = vec4((uvec4(colors[corner]) >> uvec4(0, 8, 16, 24)) & 255u) * (1.0 / 255.0);
-    uint light = meta[2 + (corner >> 1)] >> ((corner & 1) * 16);
+    vec4 channels = vec4((uvec4(shade.x) >> uvec4(0, 8, 16, 24)) & 255u);
+#ifdef VULKAN
+    // Match RGBA8_UNORM vertex fetch: undo the upward rounding of the FP32 reciprocal
+    // before the final rounding, using the low part of 1/255 - float(1/255).
+    precise vec4 normalized = fma(channels, vec4(1.0 / 255.0), channels * (-2.319175824e-10));
+    _vert_color = normalized;
+#else
+    _vert_color = channels * (1.0 / 255.0);
+#endif
+    uint light = shade.y;
     _vert_tex_light_coord = vec2(uvec2(light, light >> 8u) & 255u) / 256.0;
     _material_params = (meta.y >> 16u) & 255u;
     _draw_id = meta.y >> 24u;

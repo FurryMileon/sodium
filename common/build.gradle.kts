@@ -37,6 +37,10 @@ sourceSets {
         }
     }
 
+    named("test") {
+        compileClasspath += api.output
+        runtimeClasspath += api.output
+    }
     create("desktop")
 }
 
