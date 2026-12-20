@@ -35,6 +35,7 @@ import java.nio.ByteBuffer;
 import java.util.Iterator;
 
 public class DefaultChunkRenderer extends ShaderChunkRenderer {
+    final ModelTable modelTable = Face40.ENABLED ? new ModelTable() : null;
     private final SharedQuadIndexBuffer sharedIndexBuffer;
     private final DrawContext drawContext = DrawContext.create();
     public static final int PUSH_CONSTANT_RANGE = 20;
@@ -53,6 +54,7 @@ public class DefaultChunkRenderer extends ShaderChunkRenderer {
 
     @Override
     public void prepare(ChunkRenderListIterable renderLists, CameraTransform cameraTransform, boolean indexedRenderingEnabled) {
+        if (this.modelTable != null) this.modelTable.upload();
         for (int i = 0; i < DefaultTerrainRenderPasses.ALL.length; i++) {
             var pass = DefaultTerrainRenderPasses.ALL[i];
 
@@ -132,6 +134,9 @@ public class DefaultChunkRenderer extends ShaderChunkRenderer {
             pass.setIndexBuffer(this.sharedIndexBuffer.getBufferObject(), IndexType.INT);
         }
 
+        final boolean packed = Face40.use(renderPass, this.vertexType);
+        GpuBuffer boundGeometry = null;
+        if (packed) pass.setUniform("u_Models", this.modelTable.buffer());
         pass.setUniform("u_Globals", uniformData);
         pass.setUniform("u_SectionTimeInfo", sectionTimeInfo);
         pass.setUniform("u_LightTex", Minecraft.getInstance().gameRenderer.lightmap(), RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR));
@@ -162,7 +167,15 @@ public class DefaultChunkRenderer extends ShaderChunkRenderer {
                 pass.setIndexBuffer(resources.getIndexBuffer(), IndexType.INT);
             }
 
-            pass.setVertexBuffer(0, resources.getGeometryBuffer().slice());
+            if (packed) {
+                var geometry = resources.getGeometryBuffer();
+                if (boundGeometry != geometry) {
+                    pass.setUniform("u_Face40", geometry);
+                    boundGeometry = geometry;
+                }
+            } else {
+                pass.setVertexBuffer(0, resources.getGeometryBuffer().slice());
+            }
 
             float x = getCameraTranslation(region.getOriginX(), camera.intX);
             float y = getCameraTranslation(region.getOriginY(), camera.intY);
@@ -193,14 +206,15 @@ public class DefaultChunkRenderer extends ShaderChunkRenderer {
         this.drawContext.rotate();
     }
 
-    private static void fillCommandBuffer(MultiDrawBatch batch,
-                                          RenderRegion renderRegion,
-                                          SectionRenderDataStorage renderDataStorage,
-                                          ChunkRenderList renderList,
-                                          CameraTransform camera,
-                                          TerrainRenderPass pass,
-                                          boolean useBlockFaceCulling,
-                                          boolean useIndexedTessellation) {
+    private void fillCommandBuffer(MultiDrawBatch batch,
+                                   RenderRegion renderRegion,
+                                   SectionRenderDataStorage renderDataStorage,
+                                   ChunkRenderList renderList,
+                                   CameraTransform camera,
+                                   TerrainRenderPass pass,
+                                   boolean useBlockFaceCulling,
+                                   boolean useIndexedTessellation) {
+        boolean face40 = Face40.use(pass, this.vertexType);
         batch.isFilled = true;
 
         var iterator = renderList.sectionsWithGeometryIterator(pass.isTranslucent());
@@ -250,7 +264,7 @@ public class DefaultChunkRenderer extends ShaderChunkRenderer {
             if (useIndexedTessellation && SectionRenderDataUnsafe.isLocalIndex(pMeshData)) {
                 addLocalIndexedDrawCommands(batch, pMeshData, slices);
             } else {
-                addSharedIndexedDrawCommands(batch, pMeshData, slices);
+                addSharedIndexedDrawCommands(batch, pMeshData, slices, face40);
             }
         }
     }
@@ -284,7 +298,7 @@ public class DefaultChunkRenderer extends ShaderChunkRenderer {
     /**
      * Generates the draw commands for a chunk's meshes using the shared index buffer.
      */
-    private static void addSharedIndexedDrawCommands(MultiDrawBatch batch, long pMeshData, int mask) {
+    private static void addSharedIndexedDrawCommands(MultiDrawBatch batch, long pMeshData, int mask, boolean face40) {
         // this is either zero (global shared index buffer) or the offset to the location of the shared element buffer (region shared index buffer)
         final var elementOffsetBytes = SectionRenderDataUnsafe.getBaseElement(pMeshData);
         final var facingList = SectionRenderDataUnsafe.getFacingList(pMeshData);
@@ -292,6 +306,14 @@ public class DefaultChunkRenderer extends ShaderChunkRenderer {
         int size = batch.size;
         long groupVertexCount = 0;
         long baseVertex = SectionRenderDataUnsafe.getBaseVertex(pMeshData);
+        if (face40) {
+            // Storage offsets count physical 20-byte units even after defrag. The
+            // index buffer addresses four logical vertices per 32-byte record.
+            if ((baseVertex & 7) != 0) {
+                throw new IllegalStateException("Unaligned Face40 allocation");
+            }
+            baseVertex = baseVertex / 8 * 20;
+        }
         int lastMaskBit = 0;
 
         for (int i = 0; i <= ModelQuadFacing.COUNT; i++) {
@@ -387,6 +409,7 @@ public class DefaultChunkRenderer extends ShaderChunkRenderer {
     public void delete() {
         super.delete();
 
+        if (this.modelTable != null) this.modelTable.close();
         this.sharedIndexBuffer.delete();
         this.drawContext.delete();
     }

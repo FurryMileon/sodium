@@ -1,9 +1,9 @@
 {
   "schemaVersion" : 1,
   "id" : "sodium",
-  "version" : "${version}",
-  "name" : "Sodium",
-  "description" : "Sodium is a powerful rendering engine for Minecraft which greatly improves frame rates and micro-stutter, while fixing many graphical issues",
+  "version" : "${version}.model32.3",
+  "name" : "Sodium (Model32 experiment)",
+  "description" : "Unofficial AI-assisted Model32 rendering experiment. For private testing only. Please do not report issues with this build to Sodium.",
   "authors" : [
     {
       "name" : "JellySquid (jellysquid3)",
@@ -69,7 +69,8 @@
   "mixins" : [
     "sodium-common.mixins.json",
     "sodium-frapi.mixins.json",
-    "sodium-fabric.mixins.json"
+    "sodium-fabric.mixins.json",
+    "sodium-model32.mixins.json"
   ],
   "depends" : {
     "minecraft": "26.4.x",

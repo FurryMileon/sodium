@@ -3,6 +3,7 @@ package net.caffeinemc.mods.sodium.client.render.chunk.compile;
 import com.mojang.blaze3d.vertex.SectionBufferBuilder;
 import it.unimi.dsi.fastutil.objects.Reference2ReferenceOpenHashMap;
 import net.caffeinemc.mods.sodium.client.model.quad.properties.ModelQuadFacing;
+import net.caffeinemc.mods.sodium.client.render.chunk.Face40;
 import net.caffeinemc.mods.sodium.client.render.chunk.compile.buffers.BakedChunkModelBuilder;
 import net.caffeinemc.mods.sodium.client.render.chunk.compile.buffers.ChunkModelBuilder;
 import net.caffeinemc.mods.sodium.client.render.chunk.compile.buffers.ChunkVertexConsumer;
@@ -16,8 +17,13 @@ import net.caffeinemc.mods.sodium.client.render.chunk.translucent_sorting.bsp_tr
 import net.caffeinemc.mods.sodium.client.render.chunk.translucent_sorting.data.TranslucentData;
 import net.caffeinemc.mods.sodium.client.render.chunk.vertex.builder.ChunkMeshBufferBuilder;
 import net.caffeinemc.mods.sodium.client.render.chunk.vertex.format.ChunkVertexType;
+import net.caffeinemc.mods.sodium.client.render.chunk.ModelTable;
+import net.caffeinemc.mods.sodium.client.render.chunk.vertex.builder.ModelStream;
 import net.caffeinemc.mods.sodium.client.util.NativeBuffer;
 import net.minecraft.client.renderer.block.FluidRenderer;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 
 /**
  * A collection of temporary buffers for each worker thread which will be used to build chunk meshes for given render
@@ -31,15 +37,23 @@ public class ChunkBuildBuffers {
     private final ChunkVertexConsumer fallbackVertexConsumer = new ChunkVertexConsumer(this);
 
     private final ChunkVertexType vertexType;
+    private final ModelTable table;
+    public final ModelTable.Lookup models;
+    private final ModelStream.Tails tails = new ModelStream.Tails();
 
     public ChunkBuildBuffers(ChunkVertexType vertexType) {
-        this.vertexType = vertexType;
+        this(vertexType, null);
+    }
 
+    public ChunkBuildBuffers(ChunkVertexType vertexType, ModelTable table) {
+        this.vertexType = vertexType;
+        this.table = table;
+        this.models = table == null ? null : new ModelTable.Lookup(table);
         for (TerrainRenderPass pass : DefaultTerrainRenderPasses.ALL) {
             var vertexBuffers = new ChunkMeshBufferBuilder[ModelQuadFacing.COUNT];
 
             for (int facing = 0; facing < ModelQuadFacing.COUNT; facing++) {
-                vertexBuffers[facing] = new ChunkMeshBufferBuilder(this.vertexType, 128 * 1024);
+                vertexBuffers[facing] = new ChunkMeshBufferBuilder(this.vertexType, 128 * 1024, Face40.use(pass, vertexType));
             }
 
             this.builders.put(pass, new BakedChunkModelBuilder(vertexBuffers));
@@ -103,18 +117,31 @@ public class ChunkBuildBuffers {
         var builder = this.builders.get(pass);
         int[] vertexSegments = makeVertexSegments();
         int vertexTotal = 0;
-
-        // get the total vertex count to initialize the buffer
+        boolean face40 = Face40.use(pass, this.vertexType);
+        int models = 0, cubes = 0, shifted = 0, raw = 0, fallbackCubes = 0;
         for (ModelQuadFacing facing : ModelQuadFacing.VALUES) {
-            vertexTotal += builder.getVertexBuffer(facing).count();
+            var source = builder.getVertexBuffer(facing);
+            vertexTotal += source.count();
+            if (face40) {
+                var records = source.records;
+                models += records.models;
+                cubes += records.cubes;
+                shifted += records.shifted;
+                raw += records.rawCount;
+                fallbackCubes += records.fallbackCubes;
+            }
         }
+        if (vertexTotal == 0) return null;
 
-        if (vertexTotal == 0) {
-            return null;
-        }
-
-        var mergedBuffer = new NativeBuffer(vertexTotal * this.vertexType.getVertexFormat().getVertexSize());
-        var mergedBufferBuilder = mergedBuffer.getDirectBuffer();
+        // Logical vertex counts stay unchanged. Each 32-byte record is followed,
+        // after the full table, by any required raw positions or inline UV bounds.
+        tails.raw = vertexTotal * 8;
+        tails.cube = tails.raw + raw * 48;
+        int endRaw = tails.cube;
+        int bytes = face40 ? tails.cube + fallbackCubes * 8
+                : vertexTotal * this.vertexType.getVertexFormat().getVertexSize();
+        var mergedBuffer = new NativeBuffer(Face40.align(bytes));
+        var mergedBufferBuilder = mergedBuffer.getDirectBuffer().order(ByteOrder.nativeOrder());
 
         if (sliceReordering) {
             // sliceReordering implies !forceUnassigned
@@ -126,7 +153,7 @@ public class ChunkBuildBuffers {
             vertexSegments[vertexSegmentCount++] = unassignedBuffer.count();
             vertexSegments[vertexSegmentCount++] = ModelQuadFacing.UNASSIGNED.ordinal();
             if (!unassignedBuffer.isEmpty()) {
-                mergedBufferBuilder.put(unassignedBuffer.slice());
+                appendSlice(mergedBufferBuilder, unassignedBuffer);
             }
 
             // write all visible and then invisible slices
@@ -144,7 +171,7 @@ public class ChunkBuildBuffers {
                     vertexSegments[vertexSegmentCount++] = facingIndex;
 
                     if (!buffer.isEmpty()) {
-                        mergedBufferBuilder.put(buffer.slice());
+                        appendSlice(mergedBufferBuilder, buffer);
                     }
                 }
             }
@@ -165,12 +192,25 @@ public class ChunkBuildBuffers {
                         vertexSegments[segmentIndex] = buffer.count();
                         vertexSegments[segmentIndex + 1] = facingIndex;
                     }
-                    mergedBufferBuilder.put(buffer.slice());
+                    appendSlice(mergedBufferBuilder, buffer);
                 }
             }
         }
 
+        if (face40 && (tails.raw != endRaw || tails.cube != bytes || mergedBufferBuilder.position() != vertexTotal * 8)) {
+            throw new IllegalStateException("Mismatched model stream size");
+        }
+        // Do not upload uninitialized native padding.
+        mergedBufferBuilder.position(bytes);
+        while (mergedBufferBuilder.hasRemaining()) mergedBufferBuilder.putLong(0L);
+        if (table != null) table.record(models, cubes, shifted, fallbackCubes, raw, face40 ? 0 : vertexTotal / 4,
+                mergedBuffer.getLength());
         return new BuiltSectionMeshParts(mergedBuffer, vertexSegments);
+    }
+
+    private void appendSlice(ByteBuffer dst, ChunkMeshBufferBuilder source) {
+        if (source.records == null) dst.put(source.slice());
+        else source.records.append(dst, this.tails);
     }
 
     public BuiltSectionMeshParts createModifiedTranslucentMesh(UpdatedQuadsList updatedQuads) {
@@ -180,8 +220,11 @@ public class ChunkBuildBuffers {
 
         var stride = this.vertexType.getVertexFormat().getVertexSize();
         var vertexTotal = TranslucentData.quadCountToVertexCount(updatedQuads.getMeshQuadCount());
-        var mergedBuffer = new NativeBuffer(vertexTotal * stride);
+        int bytes = vertexTotal * stride;
+        var mergedBuffer = new NativeBuffer(Face40.align(bytes));
         var mergedBufferBuilder = mergedBuffer.getDirectBuffer();
+        for (int i = bytes; i < mergedBufferBuilder.limit(); i += 8) mergedBufferBuilder.putLong(i, 0L);
+        mergedBufferBuilder.limit(bytes);
 
         for (ModelQuadFacing facing : ModelQuadFacing.VALUES) {
             var buffer = builder.getVertexBuffer(facing);
