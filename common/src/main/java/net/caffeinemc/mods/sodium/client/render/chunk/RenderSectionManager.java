@@ -131,10 +131,11 @@ public class RenderSectionManager {
     public RenderSectionManager(ClientLevel level, int renderDistance, SortBehavior sortBehavior) {
         this.meshTaskSizeEstimator = new MeshTaskSizeEstimator(level);
 
-        this.chunkRenderer = new DefaultChunkRenderer(ChunkMeshFormats.getCurrent());
+        var renderer = new DefaultChunkRenderer(ChunkMeshFormats.getCurrent());
+        this.chunkRenderer = renderer;
 
         this.level = level;
-        this.builder = new ChunkBuilder(level, ChunkMeshFormats.getCurrent());
+        this.builder = new ChunkBuilder(level, ChunkMeshFormats.getCurrent(), renderer.modelTable);
 
         this.renderDistance = renderDistance;
         this.sortBehavior = sortBehavior;

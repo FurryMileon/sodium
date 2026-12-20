@@ -11,6 +11,7 @@ import java.nio.ByteBuffer;
 public class ChunkMeshBufferBuilder {
     private final ChunkVertexEncoder encoder;
     private final int stride;
+    public final ModelStream records;
 
     private final int initialCapacity;
 
@@ -21,6 +22,11 @@ public class ChunkMeshBufferBuilder {
     private int sectionIndex;
 
     public ChunkMeshBufferBuilder(ChunkVertexType vertexType, int initialCapacity) {
+        this(vertexType, initialCapacity, false);
+    }
+
+    public ChunkMeshBufferBuilder(ChunkVertexType vertexType, int initialCapacity, boolean packed) {
+        this.records = packed ? new ModelStream() : null;
         this.encoder = vertexType.getEncoder();
         this.stride = vertexType.getVertexFormat().getVertexSize();
 
@@ -39,10 +45,21 @@ public class ChunkMeshBufferBuilder {
             throw new IllegalArgumentException("Only quad primitives (with 4 vertices) can be pushed");
         }
 
+        if (this.records != null) {
+            this.records.fallback(this.encoder, materialBits, vertices, this.sectionIndex);
+            this.vertexCount += 4;
+            return;
+        }
         this.ensureCapacity(4);
 
         this.encoder.write(this.buffer.address() + ((long) this.vertexCount * this.stride),
                 materialBits, vertices, this.sectionIndex);
+        this.vertexCount += 4;
+    }
+
+    public void pushReference(ChunkVertexEncoder.Vertex[] vertices, int material, int header, int aux) {
+        int data = ((this.sectionIndex & 255) << 24) | ((material & 255) << 16) | aux;
+        this.records.push(header, data, vertices);
         this.vertexCount += 4;
     }
 
@@ -73,7 +90,8 @@ public class ChunkMeshBufferBuilder {
         this.vertexCount = 0;
         this.sectionIndex = sectionIndex;
 
-        this.reallocate(this.initialCapacity);
+        if (this.records != null) this.records.clear();
+        else this.reallocate(this.initialCapacity);
     }
 
     public void destroy() {

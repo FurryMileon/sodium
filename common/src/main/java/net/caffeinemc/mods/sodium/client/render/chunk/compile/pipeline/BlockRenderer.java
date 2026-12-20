@@ -15,6 +15,7 @@ import net.caffeinemc.mods.sodium.client.render.chunk.terrain.material.Material;
 import net.caffeinemc.mods.sodium.client.render.chunk.translucent_sorting.TranslucentGeometryCollector;
 import net.caffeinemc.mods.sodium.client.render.chunk.vertex.builder.ChunkMeshBufferBuilder;
 import net.caffeinemc.mods.sodium.client.render.chunk.vertex.format.ChunkVertexEncoder;
+import net.caffeinemc.mods.sodium.client.render.chunk.vertex.format.impl.Face40Codec;
 import net.caffeinemc.mods.sodium.client.render.model.AbstractBlockRenderContext;
 import net.caffeinemc.mods.sodium.client.render.model.MutableQuadViewImpl;
 import net.caffeinemc.mods.sodium.client.render.model.SodiumShadeMode;
@@ -40,6 +41,9 @@ public class BlockRenderer extends AbstractBlockRenderContext {
     private final ChunkVertexEncoder.Vertex[] vertices = ChunkVertexEncoder.Vertex.uninitializedQuad();
 
     private ChunkBuildBuffers buffers;
+    private BlockStateModel currentModel;
+    private long modelSeed;
+    private int blockOrigin, cubeOrigin, shift;
 
     private final Vector3f posOffset = new Vector3f();
     private final BlockPos.MutableBlockPos scratchPos = new BlockPos.MutableBlockPos();
@@ -80,21 +84,30 @@ public class BlockRenderer extends AbstractBlockRenderContext {
 
 
         this.posOffset.set(origin.getX(), origin.getY(), origin.getZ());
+        this.shift = 0;
+        this.blockOrigin = origin.getX() | (origin.getY() << 4) | (origin.getZ() << 8);
+        this.cubeOrigin = origin.getX() | (origin.getY() << 5) | (origin.getZ() << 10);
         if (state.hasOffsetFunction()) {
             Vec3 modelOffset = state.getOffset(pos);
             this.posOffset.add((float) modelOffset.x, (float) modelOffset.y, (float) modelOffset.z);
+            if (buffers.models != null) {
+                this.shift = buffers.models.shift((float) modelOffset.x, (float) modelOffset.y, (float) modelOffset.z);
+            }
         }
 
         this.colorProvider = this.colorProviderRegistry.getColorProvider(state.getBlock());
 
         this.prepareCulling(true);
 
-        this.random.setSeed(state.getSeed(pos));
+        this.currentModel = model;
+        this.modelSeed = state.getSeed(pos);
+        this.random.setSeed(this.modelSeed);
 
         this.forceOpaque = ModelBlockRenderer.forceOpaque(this.cutoutLeaves, state);
 
         PlatformModelEmitter.getInstance().emitModel(model, this::isFaceCulled, this.getForEmitting(), this.random, this.level, pos, state, this::bufferDefaultModel);
 
+        this.currentModel = null;
         this.forceOpaque = false;
     }
 
@@ -179,7 +192,20 @@ public class BlockRenderer extends AbstractBlockRenderContext {
 
         ChunkModelBuilder builder = this.buffers.get(pass);
         ChunkMeshBufferBuilder vertexBuffer = builder.getVertexBuffer(normalFace);
-        vertexBuffer.push(vertices, materialBits);
+        if (vertexBuffer.records != null && this.buffers.models != null && this.shift >= 0) {
+            var template = this.buffers.models.resolve(this.currentModel, quad.sourceQuad(), this.modelSeed, vertices,
+                    offset.x, offset.y, offset.z);
+            if (template != null && template.cubeHeader() == Face40Codec.ESCAPE) {
+                vertexBuffer.pushReference(vertices, materialBits, (this.blockOrigin << 16) | template.address(), this.shift);
+            } else if (template != null && this.shift == 0) {
+                int header = 0x40000000 | (template.cubeHeader() + this.cubeOrigin);
+                vertexBuffer.pushReference(vertices, materialBits, header, template.address());
+            } else {
+                vertexBuffer.push(vertices, materialBits);
+            }
+        } else {
+            vertexBuffer.push(vertices, materialBits);
+        }
 
         if (atlasSprite != null) {
             builder.addSprite(atlasSprite);

@@ -105,7 +105,7 @@ public class CompactChunkVertex implements ChunkVertexType {
         return (quantized & 0x7FFF) | (sign(bias) << 15);
     }
 
-    private static int encodeLight(int light) {
+    public static int encodeLight(int light) {
         int sky = Math.clamp(((light >>> 16) & 0xFF) + 8, 8, 248);
         int block = Math.clamp(((light >>>  0) & 0xFF) + 8, 8, 248);
 

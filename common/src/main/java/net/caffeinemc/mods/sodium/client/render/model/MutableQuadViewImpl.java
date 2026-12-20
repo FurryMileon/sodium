@@ -50,6 +50,13 @@ import static net.caffeinemc.mods.sodium.client.render.model.EncodingFormat.*;
 public abstract class MutableQuadViewImpl extends QuadViewImpl implements ListStorage {
     @Nullable
     private TextureAtlasSprite cachedSprite;
+    @Nullable
+    private BakedQuad sourceQuad;
+
+    @Nullable
+    public final BakedQuad sourceQuad() {
+        return this.sourceQuad;
+    }
 
     private List<BlockStateModelPart> cachedList;
 
@@ -115,6 +122,7 @@ public abstract class MutableQuadViewImpl extends QuadViewImpl implements ListSt
     }
 
     public void clear() {
+        this.sourceQuad = null;
         System.arraycopy(DEFAULT, 0, this.data, this.baseIndex, EncodingFormat.TOTAL_STRIDE);
         this.isGeometryInvalid = true;
         this.nominalFace = null;
@@ -124,6 +132,7 @@ public abstract class MutableQuadViewImpl extends QuadViewImpl implements ListSt
     @Override
     public void load() {
         super.load();
+        this.sourceQuad = null;
         this.cachedSprite(null);
     }
 
@@ -285,6 +294,7 @@ public abstract class MutableQuadViewImpl extends QuadViewImpl implements ListSt
     }
 
     public final MutableQuadViewImpl fromBakedQuad(BakedQuad quad) {
+        this.sourceQuad = quad;
         this.fromVanillaInternal(((BakedQuadView) (Object) quad));
         this.setNominalFace(quad.direction());
         this.setShadeDirectionOverride(quad.materialInfo().shadeDirectionOverride());

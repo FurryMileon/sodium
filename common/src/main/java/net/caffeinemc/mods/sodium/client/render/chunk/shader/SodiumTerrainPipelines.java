@@ -5,6 +5,7 @@ import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.pipeline.*;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import net.caffeinemc.mods.sodium.client.render.chunk.DefaultChunkRenderer;
+import net.caffeinemc.mods.sodium.client.render.chunk.Face40;
 import net.minecraft.client.renderer.BindGroupLayouts;
 import net.minecraft.client.renderer.oit.OitStage;
 import net.minecraft.client.renderer.pipeline.RenderPipelines;
@@ -20,6 +21,9 @@ public class SodiumTerrainPipelines {
             .withUniform("u_BlockTex", UniformType.COMBINED_IMAGE_SAMPLER)
             .withUniform("u_Globals", UniformType.UNIFORM_BUFFER)
             .withUniform("u_SectionTimeInfo", UniformType.TEXEL_BUFFER, GpuFormat.R32_SINT).build();
+    private static final BindGroupLayout FACE40_GROUP = BindGroupLayout.builder()
+            .withUniform("u_Face40", UniformType.TEXEL_BUFFER, GpuFormat.RGBA32_UINT)
+            .withUniform("u_Models", UniformType.TEXEL_BUFFER, GpuFormat.RGBA32_UINT).build();
     public static final BindGroupLayout LIGHT_GROUP = BindGroupLayout.builder()
             .withUniform("u_LightTex", UniformType.COMBINED_IMAGE_SAMPLER)
             .build();
@@ -54,8 +58,13 @@ public class SodiumTerrainPipelines {
                 .withVertexShader(Identifier.fromNamespaceAndPath("sodium", "blocks/block_layer_opaque"))
                 .withFragmentShader(Identifier.fromNamespaceAndPath("sodium", "blocks/block_layer_opaque"))
 
-                .withPrimitiveTopology(PrimitiveTopology.QUADS)
-                .withVertexBinding(0, parameters.vertexType().getVertexFormat());
+                .withPrimitiveTopology(PrimitiveTopology.QUADS);
+
+        if (Face40.use(parameters.pass(), parameters.vertexType())) {
+            builder.withBindGroupLayout(FACE40_GROUP).withShaderDefine("SODIUM_FACE40");
+        } else {
+            builder.withVertexBinding(0, parameters.vertexType().getVertexFormat());
+        }
 
         if (parameters.stage() != null) {
             builder.withShaderDefine("IMPROVED_TRANSLUCENCY");

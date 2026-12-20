@@ -60,6 +60,10 @@ public class SingleOwnerBufferArena extends BufferArena {
     }
 
     private void resize(long newCapacity) {
+        // The tail offset is chosen before the destination buffer is acquired.
+        if (this.stride == 20 && net.caffeinemc.mods.sodium.client.render.chunk.Face40.ENABLED) {
+            newCapacity = (newCapacity + 7) & ~7L;
+        }
         if (this.used > newCapacity) {
             throw new UnsupportedOperationException("New capacity must be larger than used size");
         }

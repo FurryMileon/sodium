@@ -6,6 +6,7 @@ import net.caffeinemc.mods.sodium.client.SodiumClientMod;
 import net.caffeinemc.mods.sodium.client.render.chunk.compile.BuilderTaskOutput;
 import net.caffeinemc.mods.sodium.client.render.chunk.compile.ChunkBuildContext;
 import net.caffeinemc.mods.sodium.client.render.chunk.compile.tasks.ChunkBuilderTask;
+import net.caffeinemc.mods.sodium.client.render.chunk.ModelTable;
 import net.caffeinemc.mods.sodium.client.render.chunk.vertex.format.ChunkVertexType;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -29,10 +30,14 @@ public class ChunkBuilder {
     private final ChunkBuildContext localContext;
 
     public ChunkBuilder(ClientLevel level, ChunkVertexType vertexType) {
+        this(level, vertexType, null);
+    }
+
+    public ChunkBuilder(ClientLevel level, ChunkVertexType vertexType, ModelTable models) {
         int count = getThreadCount();
 
         for (int i = 0; i < count; i++) {
-            ChunkBuildContext context = new ChunkBuildContext(level, vertexType);
+            ChunkBuildContext context = new ChunkBuildContext(level, vertexType, models);
             WorkerRunnable worker = new WorkerRunnable("Chunk Render Task Executor #" + i, context);
 
             Thread thread = new Thread(worker, "Chunk Render Task Executor #" + i);
@@ -44,7 +49,7 @@ public class ChunkBuilder {
 
         LOGGER.info("Started {} worker threads", this.threads.size());
 
-        this.localContext = new ChunkBuildContext(level, vertexType);
+        this.localContext = new ChunkBuildContext(level, vertexType, models);
     }
 
     /**

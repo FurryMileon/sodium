@@ -1,9 +1,10 @@
 package net.caffeinemc.mods.sodium.client.gpu.arena;
 
-import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import net.caffeinemc.mods.sodium.client.gpu.arena.staging.StagingBuffer;
 import net.caffeinemc.mods.sodium.client.gui.Colors;
+import net.caffeinemc.mods.sodium.client.render.chunk.Face40;
 import net.caffeinemc.mods.sodium.client.render.chunk.region.RenderRegion;
 import net.caffeinemc.mods.sodium.client.render.chunk.vertex.format.ChunkMeshFormats;
 import net.caffeinemc.mods.sodium.client.util.MathUtil;
@@ -70,6 +71,12 @@ public class ArenaAggregator {
                 case 2 -> MathUtil.fromMib(128);
                 default -> MathUtil.fromMib(256);
             };
+
+            // Lower only the shared geometry pool floors.
+            // Preserve demand-based growth for scenes with many overflow or translucent faces.
+            if (Face40.ENABLED) {
+                factorSize = factorSize / 8 * 5;
+            }
 
             long capacitySize;
             if (requiredSize >= MathUtil.fromMib(256)) {
@@ -190,6 +197,9 @@ public class ArenaAggregator {
 
             if (bestArena == null && newAllocationMode != DISALLOW_NEW_ALLOCATION) {
                 var allocationSize = this.calculateArenaSize(this.arenas.size() + 1, requiredCapacity * this.stride);
+                if (Face40.ENABLED && this == ArenaAggregator.this.geometry) {
+                    allocationSize = Math.max(requiredCapacity * this.stride, Math.min(Face40.MAX_VIEW_BYTES, allocationSize));
+                }
                 if (allocationSize <= 0) {
                     throw new IllegalStateException("Cannot allocate arena of with " + requiredCapacity + " bytes");
                 }
@@ -366,6 +376,14 @@ public class ArenaAggregator {
     }
 
     GpuBuffer getBufferOfSizeAtLeast(long bytes) {
+        // Arenas allocate from the end. Align even recycled index buffers to both
+        // the 32-byte record size and the 16-byte RGBA32UI texel size.
+        if (Face40.ENABLED) {
+            bytes = (bytes + 159) / 160 * 160;
+            if (bytes > Face40.MAX_VIEW_BYTES) {
+                throw new IllegalStateException("Model32 arena exceeds hardware texel buffer limit");
+            }
+        }
         GpuBuffer buffer = null;
 
         if (this.freeBufferCount > 0) {
@@ -393,7 +411,8 @@ public class ArenaAggregator {
 
         if (buffer == null) {
             buffer = RenderSystem.getDevice().createBuffer(() -> "Arena buffer",
-                    GpuBuffer.USAGE_INDEX | GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_COPY_SRC, bytes);
+                    GpuBuffer.USAGE_INDEX | GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_COPY_SRC
+                            | (Face40.ENABLED ? GpuBuffer.USAGE_UNIFORM_TEXEL_BUFFER : 0), bytes);
             this.allocationCount++;
             this.allocationBytes += bytes;
         }

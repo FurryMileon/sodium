@@ -1,5 +1,6 @@
 package net.caffeinemc.mods.sodium.client.render.chunk.compile;
 
+import net.caffeinemc.mods.sodium.client.render.chunk.ModelTable;
 import net.caffeinemc.mods.sodium.client.render.chunk.vertex.format.ChunkVertexType;
 import net.caffeinemc.mods.sodium.client.render.chunk.compile.pipeline.BlockRenderCache;
 import net.minecraft.client.Minecraft;
@@ -10,7 +11,11 @@ public class ChunkBuildContext {
     public final BlockRenderCache cache;
 
     public ChunkBuildContext(ClientLevel level, ChunkVertexType vertexType) {
-        this.buffers = new ChunkBuildBuffers(vertexType);
+        this(level, vertexType, null);
+    }
+
+    public ChunkBuildContext(ClientLevel level, ChunkVertexType vertexType, ModelTable models) {
+        this.buffers = new ChunkBuildBuffers(vertexType, models);
         this.cache = new BlockRenderCache(Minecraft.getInstance(), level);
     }
 
